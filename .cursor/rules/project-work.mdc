@@ -1,0 +1,6 @@
+---
+description: 
+globs: 
+alwaysApply: true
+---
+Always use `yarn` as the package manager, never use npm unless installing a package globally at the user level.

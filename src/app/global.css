@@ -1,0 +1,16 @@
+@import 'tailwindcss';
+
+@layer base {
+  body {
+    font-family: system-ui, -apple-system, sans-serif;
+  }
+  
+  /* Debug: Ensure font variables are available */
+  .font-whisper {
+    font-family: var(--font-whisper), serif !important;
+  }
+  
+  .font-commissioner {
+    font-family: var(--font-commissioner), sans-serif !important;
+  }
+}

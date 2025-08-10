@@ -1,0 +1,26 @@
+name: Fly Deploy
+on:
+  push:
+    branches:
+      - main
+jobs:
+  deploy:
+    name: Deploy
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+      FLY_APP: aila-temporal
+      VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+      VERCEL_SCOPE: aila-8630db34
+    steps:
+      - uses: actions/checkout@v3
+      - uses: superfly/flyctl-actions/setup-flyctl@master
+      - run: npm install --global vercel@latest
+      - name: Push envs to Fly
+        run: |
+          vercel pull --yes --environment=production --token=${{ env.VERCEL_TOKEN }} --scope=${{ env.VERCEL_SCOPE }}
+          cat .vercel/.env.production.local | tr -d '"' | flyctl secrets import --stage --app ${{ env.FLY_APP }}
+      - name: Deploy Fly
+        run: |
+          flyctl deploy -c fly.temporal.toml --remote-only

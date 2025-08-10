@@ -1,0 +1,4 @@
+# See https://docs.cursor.com/context/ignore-files for more information
+
+# local env files
+.env*.local

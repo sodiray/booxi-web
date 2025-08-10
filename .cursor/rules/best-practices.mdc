@@ -1,0 +1,437 @@
+---
+description: 
+globs: 
+alwaysApply: true
+---
+## Best Practices
+
+### Object Configuration and Immutability
+- **NEVER mutate objects after creation** - create objects with their complete configuration from the start
+- Use ternary operators or helper functions to determine configuration values when creating the object
+- Example:
+  ```typescript
+  // Good - create complete object
+  const config = {
+    model: providersByKey.openai(model),
+    messages: [...],
+    response_format: jsonSchema 
+      ? { type: "json_schema", json_schema: { ... } }
+      : { type: "json_object" }
+  }
+  
+  // Bad - mutating after creation
+  const config = { model: providersByKey.openai(model) }
+  if (jsonSchema) {
+    config.response_format = { ... }
+  }
+  ```
+
+### Type Definitions
+- **Always prefer inline types** over exported type definitions for function parameters and return values
+- Only export types when they need to be shared across multiple modules
+- **Prefer inferred return types** over explicit return type annotations when TypeScript can infer correctly
+- Example:
+  ```typescript
+  // Good - inline types, inferred return
+  const analyzeImage = async ({ 
+    imageData, 
+    prompt 
+  }: {
+    imageData: string
+    prompt: string
+  }) => { 
+    return { analysis: "...", usage: {} }
+  }
+  
+  // Avoid - exported types and explicit returns for single use
+  export type AnalyzeImageInput = { imageData: string; prompt: string }
+  export type AnalyzeImageResult = { analysis: string; usage?: any }
+  const analyzeImage = (input: AnalyzeImageInput): Promise<AnalyzeImageResult> => { ... }
+  ```
+
+### API Design and Consolidation
+- **Prefer single flexible endpoints** over multiple specific ones when one can handle the other's use case
+- Design APIs to accept arrays even for single-item operations - clients can pass arrays of length 1
+- **Consolidate CRUD functions** to reduce duplication
+- Example:
+  ```typescript
+  // Good - single endpoint that handles both cases
+  const create = (data: T | T[]) => {
+    const items = Array.isArray(data) ? data : [data]
+    // Handle both single and batch creation
+  }
+  
+  // Avoid - separate endpoints
+  const createOne = (item: T) => { ... }
+  const createMany = (items: T[]) => { ... }
+  ```
+
+### Backend Architecture and Environment Configuration
+- **NEVER read `process.env` directly** - always use the centralized config module
+- The config module handles environment variable validation and type safety
+- Example:
+  ```typescript
+  // Good - use config module
+  import { config } from '@/backend/config'
+  const client = new Service({
+    apiKey: config.service.apiKey,
+    region: config.service.region
+  })
+  
+  // Bad - direct process.env access
+  const client = new Service({
+    apiKey: process.env.SERVICE_API_KEY,
+    region: process.env.SERVICE_REGION
+  })
+  ```
+
+### Dependency Injection Pattern
+- **Follow dependency injection for all backend modules**
+- Index files (`index.ts`) create and configure dependencies
+- Client files (`client.ts`) receive dependencies as parameters
+- This pattern enables easy unit testing and configuration
+- Example:
+  ```typescript
+  // index.ts - creates dependencies
+  import ThirdPartyLib from 'third-party-lib'
+  import { config } from '@/backend/config'
+  import { createClient } from './client'
+  
+  export const makeClient = () => {
+    const lib = new ThirdPartyLib(config.service)
+    return createClient(lib)
+  }
+  
+  // client.ts - receives dependencies
+  export const createClient = (lib: ThirdPartyLib) => {
+    return {
+      method1: () => lib.call(),
+      method2: () => lib.otherCall()
+    }
+  }
+  ```
+
+### Database Patterns and Best Practices
+- **NEVER use `returning()` on database operations** - it's considered bad practice
+- **Generate IDs manually** using ID helpers instead of relying on database-generated values
+- **Create `toRecord` mapper functions** in database models to convert between types safely
+- **Avoid casting to `any`** - use proper type mappings
+- **NEVER use optional fields in data objects** - use nullable fields instead for consistent data shape across the wire
+- **Make database functions dynamic** - avoid one-off functions like `findByTrainingSessionId`, use dynamic parameters instead
+- **Prefer upsert over separate create/update logic** when handling record creation/updates
+- **Database models must implement mapper structs** with `toModel` and `toRecord` functions
+- **Use `kit.db.query` functions** instead of direct table operations when possible
+- **Use json function with type parameters correctly** - `json<Type>('field')` not `json('field').$type<Type>()`
+- Example:
+  ```typescript
+  // Good - manual ID generation, no returning(), nullable fields
+  import { id } from '@/backend/id'
+  
+  const create = async (data: CreateUser) => {
+    const user = {
+      ...data,
+      id: id('user'),
+      createdAt: new Date(),
+      lastError: null // nullable, not optional
+    }
+    await db.insert(usersTable).values(toRecord(user))
+    return user
+  }
+  
+  // Good - dynamic find function
+  const find = async ({ id, userId }: { id?: string, userId?: string }) => {
+    return await kit.db.query.users.findFirst({
+      where: id ? eq(users.id, id) : eq(users.userId, userId)
+    })
+  }
+  
+  // Good - upsert pattern
+  const upsert = async (id: string, data: Partial<User>) => {
+    const existing = await find({ id })
+    if (existing) {
+      return await update(id, data)
+    }
+    return await create({ id, ...data })
+  }
+  
+  // Good - mapper struct
+  export const mappers = {
+    toModel: (record: UserRecord): User => ({
+      id: record.id,
+      name: record.name,
+      lastError: record.lastError // nullable field
+    }),
+    toRecord: (model: User): UserRecord => ({
+      id: model.id,
+      name: model.name,
+      last_error: model.lastError
+    })
+  }
+  
+  // Good - json with type parameter
+  lastError: json<string | null>('last_error')
+  
+  // Bad - relying on database, optional fields, one-off functions
+  const create = async (data: CreateUser) => {
+    const [user] = await db.insert(usersTable)
+      .values(data as any)
+      .returning()
+    return user
+  }
+  
+  // Bad - optional field (inconsistent data shape)
+  type User = {
+    name: string
+    lastError?: string // Should be nullable instead
+  }
+  
+  // Bad - one-off function
+  const findByUserId = async (userId: string) => { ... }
+  
+  // Bad - json function misuse
+  lastError: json('last_error').$type<string | null>()
+  ```
+
+### Error Handling Best Practices
+- **For Temporal activities: Let errors throw** - don't catch and suppress errors
+- **For client modules: Don't add error handling** - let errors bubble up to calling code
+- **Use `tryit` from radash** for application-level error handling
+- **Never obfuscate errors** with try/catch unless you're adding meaningful context
+- Examples:
+  ```typescript
+  // Good - Activity lets errors throw for Temporal retry
+  export const processData = async ({ data }: { data: string }) => {
+    const result = await database.save(data) // Let this throw
+    return { result }
+  }
+  
+  // Good - Client lets errors bubble up
+  export const createService = (client: Client) => ({
+    send: (data: any) => client.post('/api', data) // Let this throw
+  })
+  
+  // Bad - Suppressing errors
+  export const processData = async ({ data }: { data: string }) => {
+    try {
+      const result = await database.save(data)
+      return { success: true, result }
+    } catch (error) {
+      console.error(error)
+      return { success: false, error: error.message }
+    }
+  }
+  ```
+
+### Next.js App Router Architecture
+- **NEVER use `'use client'` directive in `page.tsx` files**
+- Always use the `page.tsx` + `scene.tsx` pattern:
+  - `page.tsx` remains a Server Component (no `'use client'`)
+  - `scene.tsx` gets the `'use client'` directive for client-side logic
+  - `page.tsx` imports and renders the `scene.tsx` component
+- Example structure:
+  ```typescript
+  // page.tsx - Server Component
+  import MyPageScene from './scene'
+  
+  export default function MyPage() {
+    return <MyPageScene />
+  }
+  
+  // scene.tsx - Client Component
+  'use client'
+  
+  export default function MyPageScene() {
+    // Client-side logic here
+  }
+  ```
+
+### State Management
+- Use single state variables with string union types instead of multiple boolean flags when states are mutually exclusive
+- Example: `state: 'idle' | 'loading' | 'success' | 'error'` instead of `isLoading`, `isSuccess`, `isError`
+
+### React Component Patterns
+- Never define helper functions inside component bodies for rendering logic
+- Use inline JSX conditionals: `{condition && <Element />}` or ternary operators
+- For multiple exclusive conditions, use multiple `&&` statements:
+  ```jsx
+  {state === 'loading' && 'Loading...'}
+  {state === 'success' && 'Success!'}
+  {state === 'error' && 'Error occurred'}
+  ```
+- **STRICTLY AVOID** functions like `getStatusText()`, `getButtonVariant()`, `getClassName()` - always use inline conditionals
+
+### Hook Usage and Destructuring
+- Don't destructure many properties from hooks - assign to a short variable name
+- Example: `const user = useUser()` instead of `const { name, email, avatar, preferences, settings } = useUser()`
+- Reference properties as `user.name`, `user.email`, etc.
+
+### Hook Design and Encapsulation
+- Hooks should expose functions for actions, not require components to manipulate internal state directly
+- Components should call hook functions, hooks should handle their own state internally
+- Example: Hook provides `startRecording()` and `stopRecording()` functions instead of exposing `setMediaStream()` and requiring components to manage tracks
+- Bad: Component calling `recording.mediaStream.getTracks().forEach(track => track.stop())`
+- Good: Component calling `recording.stopRecording()` and hook handling track cleanup internally
+
+### Module Architecture
+- **NEVER use classes** unless a third-party library or browser API requires implementing a class interface
+- Use functions that return objects instead of classes for module organization
+- Example: `export const createService = () => { ... return { method1, method2 } }` instead of `export class Service { ... }`
+- For SSR compatibility, return `null` from functions when `window` is undefined instead of creating separate implementations
+
+### Control Flow and Readability
+- **Always use early returns** to avoid nesting the happy path
+- **NEVER use else blocks** - they add unnecessary complexity when you can use early returns
+- Write exit cases first to reduce cognitive load
+- Example:
+  ```typescript
+  // Good - early return for exit case, no else block
+  if (!isSupported) {
+    console.log('Feature not supported')
+    return
+  }
+  
+  // Happy path continues without nesting
+  proceedWithFeature()
+  
+  // Bad - nesting the happy path with else
+  if (isSupported) {
+    proceedWithFeature()
+  } else {
+    console.log('Feature not supported')
+  }
+  ```
+
+### TypeScript Conventions
+- **Always prefer `type` over `interface`** for defining shapes
+- Use `interface` only when you need declaration merging or extending from classes
+- Example:
+  ```typescript
+  // Good
+  type User = {
+    name: string
+    email: string
+  }
+  
+  // Avoid
+  interface User {
+    name: string
+    email: string
+  }
+  ```
+
+### Import Conventions
+- Always use project aliases instead of relative imports when possible
+- Use `@/frontend/...` for frontend code imports
+- Use `@/backend/...` for backend code imports
+- The `@` alias points to the `src` directory
+- Examples:
+  ```typescript
+  // Good
+  import { Button } from '@/frontend/ui/button'
+  import { useUser } from '@/frontend/hooks/use-user'
+  import { makeDatabase } from '@/backend/database'
+  
+  // Avoid
+  import { Button } from '../ui/button'
+  import { useUser } from '../../hooks/use-user'
+  ```
+
+### File and Directory Naming
+- Always use dash-case (kebab-case) for files and directories
+- Examples: `use-screen-recording.ts`, `user-profile.tsx`, `api-client.ts`
+- State management files go in `state/` directory, not `stores/`
+
+### Code Organization
+- Keep functions clean and minimal
+- Use descriptive but concise variable names
+- Prefer composition over complex inheritance
+- Keep functions small and focused on single responsibilities
+
+## Project-Specific Patterns
+
+### File Structure
+- Use `page.tsx` + `scene.tsx` pattern
+- Page handles server-side data fetching
+- Scene is the client component with UI logic
+- Frontend code goes in `src/frontend/` with subdirectories:
+  - `components/` - Reusable UI components
+  - `hooks/` - Custom React hooks
+  - `state/` - State management (Zustand stores)
+  - `ui/` - Base UI components (shadcn/ui)
+  - `lib/` - Utility modules and services
+
+### State Management (Zustand)
+- Create focused stores for specific features
+- Export typed stores with clear interfaces
+- Use simple actions that modify state directly
+- Include business logic methods in stores (e.g., `startRecording()`, `stopRecording()`)
+- Stores should handle their own internal state management
+
+### Component Design
+- Use shadcn/ui components as base
+- **DO NOT** create dedicated wrapper components when shadcn/ui components can be used directly
+- Example: Use `<Badge>` directly instead of creating a `<StatusIndicator>` component
+- Implement proper loading and error states
+- Make components responsive and accessible
+- Use Tailwind CSS for styling with semantic class names
+
+### Temporal Workflow Development
+- **Activities must always take objects as parameters and return objects**
+- Never pass primitives directly to or from activities
+- Always wrap return values in objects, even if returning a single value
+- **Activities should throw errors for Temporal retry** - don't suppress with try/catch
+- Examples:
+  ```typescript
+  // Good - Activity pattern with error throwing
+  export const processData = async ({ data }: { data: string }) => {
+    const processed = await database.save(data) // Let this throw for retry
+    return { result: processed }
+  }
+  
+  // Bad - Primitive parameters/returns and error suppression
+  export const processData = async (data: string): Promise<string> => {
+    try {
+      return await database.save(data)
+    } catch (error) {
+      console.error(error)
+      return null
+    }
+  }
+  ```
+- **Workflows must destructure activity results**
+- Always destructure the returned object from activities in workflows
+- Examples:
+  ```typescript
+  // Good - Destructure activity result
+  const { result } = await acts.processData({ data: inputData })
+  
+  // Bad - Direct assignment
+  const result = await acts.processData({ data: inputData })
+  ```
+- **Use proper activity configuration**
+- Set appropriate timeouts and retry policies
+- Configure activities with `proxyActivities` and proper options
+- Handle activity failures gracefully in workflows
+
+## Dependencies and Libraries
+- State: Zustand
+- UI: shadcn/ui + Tailwind CSS
+- Utils: radash (for tryit, etc.)
+- Error handling: tryit from radash (not try/catch)
+- Ensure all imports use correct paths and naming conventions
+
+### Naming Conventions and Terminology
+- **NEVER shorten "training session" to just "session"** anywhere in the code
+- Use full, descriptive names for clarity and consistency
+- Model types should use full names: `training_session_statistics` not `session_statistics`
+- Database fields and API endpoints should maintain full terminology
+- Examples:
+  ```typescript
+  // Good - full terminology
+  type TrainingSessionStatistics = { ... }
+  const updateTrainingSessionStatistics = async (id: Id<'training_session_statistics'>) => { ... }
+  
+  // Bad - shortened terminology
+  type SessionStatistics = { ... }
+  const updateSessionStatistics = async (id: Id<'session_statistics'>) => { ... }
+  ```

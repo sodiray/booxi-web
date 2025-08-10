@@ -1,0 +1,31 @@
+app = "temporal"
+primary_region = "sjc"
+kill_timeout = 60
+
+[build]
+  dockerfile = "Dockerfile.temporal"
+
+[[services]]
+  auto_stop_machines = false
+  auto_start_machines = true
+  min_machines_running = 2
+
+[[services.ports]]
+  handlers = ["tls"]
+  port = 1234
+
+[checks]
+[checks.tcp_check]
+  grace_period = "30s"
+  interval = "15s"
+  port = 1234
+  timeout = "10s"
+  type = "tcp"
+
+[deploy]
+  strategy = "bluegreen"
+
+[[vm]]
+  cpu_kind = "shared"
+  cpus = 2
+  memory_mb = 2048
